@@ -32,6 +32,11 @@ class C7WP_SEO_Bridge {
 	const CACHE_VERSION = '2';
 
 	/**
+	 * Option holding the latest refused WordPress request. Not autoloaded.
+	 */
+	const FAILURE_OPTION = 'c7wp_seo_last_failure';
+
+	/**
 	 * Cached payload for the current request.
 	 *
 	 * @var array<string, mixed>|null
@@ -56,6 +61,7 @@ class C7WP_SEO_Bridge {
 	 * Register hooks.
 	 */
 	public static function register() {
+		add_action( 'admin_notices', array( __CLASS__, 'admin_notice' ) );
 		add_action( 'template_redirect', array( __CLASS__, 'prepare' ), 0 );
 		add_action( 'wp_head', array( __CLASS__, 'print_head' ), 1 );
 		add_filter( 'the_content', array( __CLASS__, 'insert_list' ), 12 );
@@ -485,7 +491,8 @@ class C7WP_SEO_Bridge {
 	 * @return string
 	 */
 	private static function cache_key( $context ) {
-		return 'c7wp_seo_' . self::CACHE_VERSION . '_' . md5( $context['tenant'] . '|' . $context['path'] . '|' . $context['page'] . '|' . $context['type'] . '|' . $context['site'] );
+		$token_hash = hash( 'sha256', (string) $context['token'] );
+		return 'c7wp_seo_' . self::CACHE_VERSION . '_' . md5( $context['tenant'] . '|' . $context['path'] . '|' . $context['page'] . '|' . $context['type'] . '|' . $context['site'] . '|' . $token_hash );
 	}
 
 	/**
@@ -532,6 +539,7 @@ class C7WP_SEO_Bridge {
 		);
 
 		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			self::remember_failure( $response );
 			return null;
 		}
 
@@ -542,8 +550,11 @@ class C7WP_SEO_Bridge {
 
 		$data = json_decode( $body, true );
 		if ( ! is_array( $data ) ) {
+			self::remember_failure( $response );
 			return null;
 		}
+
+		self::forget_failure();
 
 		return array(
 			'stored_at'   => time(),
@@ -552,6 +563,130 @@ class C7WP_SEO_Bridge {
 			'head'        => self::sanitize_head( isset( $data['head'] ) ? (string) $data['head'] : '' ),
 			'list'        => self::sanitize_list( isset( $data['list'] ) ? (string) $data['list'] : '' ),
 		);
+	}
+
+	/**
+	 * Remember a refused request so wp-admin can show it.
+	 *
+	 * The same code and status are written at most once every five minutes.
+	 *
+	 * @param array<string, mixed>|WP_Error $response HTTP response or error.
+	 * @return void
+	 */
+	private static function remember_failure( $response ) {
+		$status = 0;
+		$code   = '';
+		if ( ! is_wp_error( $response ) ) {
+			$status = (int) wp_remote_retrieve_response_code( $response );
+			$body   = wp_remote_retrieve_body( $response );
+			$data   = is_string( $body ) ? json_decode( $body, true ) : null;
+			if ( is_array( $data ) && isset( $data['code'] ) && is_string( $data['code'] ) ) {
+				$code = substr( (string) preg_replace( '/[^a-z_]/', '', $data['code'] ), 0, 40 );
+			}
+		}
+
+		$existing = get_option( self::FAILURE_OPTION );
+		if (
+			is_array( $existing )
+			&& (string) ( $existing['code'] ?? '' ) === $code
+			&& (int) ( $existing['status'] ?? 0 ) === $status
+			&& (int) ( $existing['at'] ?? 0 ) > time() - 5 * MINUTE_IN_SECONDS
+		) {
+			return;
+		}
+
+		update_option(
+			self::FAILURE_OPTION,
+			array(
+				'code'   => $code,
+				'status' => $status,
+				'at'     => time(),
+			),
+			false
+		);
+	}
+
+	/**
+	 * Clear a stored refusal after a page is accepted.
+	 *
+	 * @return void
+	 */
+	private static function forget_failure() {
+		delete_option( self::FAILURE_OPTION );
+	}
+
+	/**
+	 * Plain-language notice for a stored refusal.
+	 *
+	 * @param string $code Machine code from the app, when present.
+	 * @param int    $status HTTP status, when the app sent no code.
+	 * @return string
+	 */
+	private static function failure_message( $code, $status ) {
+		if ( 'clock_skew' === $code ) {
+			return __( 'AI SEO Boost rejected a page request because this site\'s clock is more than two minutes off. Ask your host to correct the server time.', 'wp-commerce7' );
+		}
+		if ( 'not_entitled' === $code ) {
+			return __( 'AI SEO Boost is not active for this Commerce7 account. Open the app in Commerce7 to see why.', 'wp-commerce7' );
+		}
+		if ( in_array( $code, array( 'signature_mismatch', 'token_revoked' ), true ) || 401 === $status ) {
+			return __( 'AI SEO Boost refused the site token. In Commerce7, open AI SEO Boost, copy the current site token, and paste it into SEO site token.', 'wp-commerce7' );
+		}
+		if ( 403 === $status ) {
+			return __( 'AI SEO Boost refused a page request. Open the app in Commerce7 and check the WordPress connection.', 'wp-commerce7' );
+		}
+		return __( 'AI SEO Boost could not load page data. Open the app in Commerce7 and check the WordPress connection.', 'wp-commerce7' );
+	}
+
+	/**
+	 * Tell a site administrator when the storefront was refused.
+	 *
+	 * @return void
+	 */
+	public static function admin_notice() {
+		if ( ! current_user_can( 'manage_options' ) || is_network_admin() ) {
+			return;
+		}
+
+		$options = c7wp_get_settings();
+		if ( 'yes' !== ( $options['c7wp_enable_seo_bridge'] ?? 'no' ) ) {
+			return;
+		}
+
+		$failure = get_option( self::FAILURE_OPTION );
+		if ( ! is_array( $failure ) ) {
+			return;
+		}
+		$at = isset( $failure['at'] ) ? (int) $failure['at'] : 0;
+		if ( $at < time() - DAY_IN_SECONDS ) {
+			return;
+		}
+
+		$code         = isset( $failure['code'] ) ? (string) $failure['code'] : '';
+		$status       = isset( $failure['status'] ) ? (int) $failure['status'] : 0;
+		$settings_url = admin_url( 'admin.php?page=commerce7' );
+		$message      = self::failure_message( $code, $status );
+		?>
+		<div class="notice notice-error">
+			<p>
+				<?php
+				echo wp_kses(
+					sprintf(
+						/* translators: 1: refusal explanation, 2: plugin settings URL */
+						__( '%1$s <a href="%2$s">Open the Commerce7 settings</a>.', 'wp-commerce7' ),
+						esc_html( $message ),
+						esc_url( $settings_url )
+					),
+					array(
+						'a' => array(
+							'href' => array(),
+						),
+					)
+				);
+				?>
+			</p>
+		</div>
+		<?php
 	}
 
 	/**

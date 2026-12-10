@@ -857,6 +857,14 @@ class C7WP {
 		$token   = $options['c7wp_seo_site_token'] ?? '';
 		?>
 		<input type="password" name="c7wp_settings[c7wp_seo_site_token]" value="" autocomplete="new-password" class="regular-text" spellcheck="false" placeholder="<?php echo '' !== $token ? esc_attr__( 'Token saved', 'wp-commerce7' ) : ''; ?>">
+		<?php if ( '' !== $token ) : ?>
+			<p><small>
+				<?php
+				/* translators: %s: last four characters of the saved site token. */
+				echo esc_html( sprintf( __( 'Saved token ends in %s. AI SEO Boost in Commerce7 shows the same ending.', 'wp-commerce7' ), substr( (string) $token, -4 ) ) );
+				?>
+			</small></p>
+		<?php endif; ?>
 		<p><small>
 			<?php esc_html_e( 'Site token from AI SEO Boost in Commerce7 admin. It is shown once when you create or regenerate it. Leave blank to keep the saved token.', 'wp-commerce7' ); ?>
 		</small></p>
