@@ -85,6 +85,13 @@ class C7WP_SEO_Bridge {
 	private static $widget_refresh = array();
 
 	/**
+	 * Whether an SEO plugin graph was merged with the Commerce7 schema.
+	 *
+	 * @var bool
+	 */
+	private static $schema_merged = false;
+
+	/**
 	 * Register hooks.
 	 */
 	public static function register() {
@@ -100,20 +107,44 @@ class C7WP_SEO_Bridge {
 		add_filter( 'pre_get_document_title', array( __CLASS__, 'filter_title' ) );
 		add_filter( 'wpseo_title', array( __CLASS__, 'filter_title' ) );
 		add_filter( 'wpseo_metadesc', array( __CLASS__, 'filter_description' ) );
-		add_filter( 'wpseo_json_ld_output', array( __CLASS__, 'filter_yoast_schema' ) );
 		add_filter( 'wpseo_frontend_presenter_classes', array( __CLASS__, 'filter_yoast_social' ) );
 		add_filter( 'wpseo_robots', array( __CLASS__, 'filter_robots_string' ) );
 
 		add_filter( 'rank_math/frontend/title', array( __CLASS__, 'filter_title' ) );
 		add_filter( 'rank_math/frontend/description', array( __CLASS__, 'filter_description' ) );
 		add_filter( 'rank_math/frontend/robots', array( __CLASS__, 'filter_rank_math_robots' ) );
-		add_filter( 'rank_math/json_ld', array( __CLASS__, 'filter_rank_math_schema' ), 99 );
 
 		add_filter( 'aioseo_title', array( __CLASS__, 'filter_title' ) );
 		add_filter( 'aioseo_description', array( __CLASS__, 'filter_description' ) );
 
 		add_filter( 'seopress_titles_title', array( __CLASS__, 'filter_title' ) );
 		add_filter( 'seopress_titles_desc', array( __CLASS__, 'filter_description' ) );
+
+		self::register_schema_merge();
+		add_action( 'wp_footer', array( __CLASS__, 'print_schema_fallback' ), 1 );
+	}
+
+	/**
+	 * Merge Commerce7 schema into the first active SEO plugin graph.
+	 *
+	 * Only one plugin is hooked so two graphs cannot both receive the Product piece.
+	 */
+	private static function register_schema_merge() {
+		if ( defined( 'WPSEO_VERSION' ) ) {
+			add_filter( 'wpseo_schema_graph', array( __CLASS__, 'filter_seo_schema_graph' ), 20 );
+			return;
+		}
+		if ( defined( 'RANK_MATH_VERSION' ) ) {
+			add_filter( 'rank_math/json_ld', array( __CLASS__, 'filter_seo_schema_graph' ), 100 );
+			return;
+		}
+		if ( defined( 'AIOSEO_VERSION' ) ) {
+			add_filter( 'aioseo_schema_output', array( __CLASS__, 'filter_seo_schema_graph' ) );
+			return;
+		}
+		if ( defined( 'SEOPRESS_VERSION' ) ) {
+			add_filter( 'seopress_json_schema_generator_get_jsons', array( __CLASS__, 'filter_seo_schema_graph' ) );
+		}
 	}
 
 	/**
@@ -190,7 +221,33 @@ class C7WP_SEO_Bridge {
 			return;
 		}
 
-		echo $payload['head']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- sanitized in sanitize_head().
+		$head = $payload['head'];
+		if ( self::schema_plugin_active() && self::catalog_schema() ) {
+			$head = self::strip_json_ld( $head );
+		}
+		if ( '' === $head ) {
+			return;
+		}
+
+		echo $head; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- sanitized in sanitize_head().
+	}
+
+	/**
+	 * Print standalone Commerce7 JSON-LD when no SEO plugin graph was merged.
+	 *
+	 * Used when no SEO plugin is active, or when the active plugin printed no graph.
+	 */
+	public static function print_schema_fallback() {
+		if ( self::$schema_merged || ! self::schema_plugin_active() ) {
+			return;
+		}
+
+		$schema = self::catalog_schema();
+		if ( ! is_array( $schema ) ) {
+			return;
+		}
+
+		echo '<script type="application/ld+json">' . wp_json_encode( $schema ) . '</script>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD from the sanitized payload.
 	}
 
 	/**
@@ -558,19 +615,6 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
-	 * Skip Yoast schema when the service sent JSON-LD.
-	 *
-	 * @param mixed $output Yoast schema output.
-	 * @return mixed
-	 */
-	public static function filter_yoast_schema( $output ) {
-		if ( self::head_contains( 'application/ld+json' ) ) {
-			return false;
-		}
-		return $output;
-	}
-
-	/**
 	 * Skip Yoast Open Graph and Twitter tags when the service sent them.
 	 *
 	 * @param array $presenters Yoast presenter class names.
@@ -625,16 +669,24 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
-	 * Skip Rank Math schema when the service sent JSON-LD.
+	 * Keep the SEO plugin's sitewide schema and attach the Commerce7 page entity.
 	 *
-	 * @param array $data Rank Math schema graph.
-	 * @return array
+	 * Organization, LocalBusiness, WebSite, and similar pieces stay. The WebPage
+	 * and breadcrumb are rewritten to the wine or collection URL, and the Product
+	 * or ItemList from the service is added to the same graph.
+	 *
+	 * @param mixed $graph Schema graph from the active SEO plugin.
+	 * @return mixed
 	 */
-	public static function filter_rank_math_schema( $data ) {
-		if ( self::head_contains( 'application/ld+json' ) ) {
-			return array();
+	public static function filter_seo_schema_graph( $graph ) {
+		$schema = self::catalog_schema();
+		if ( ! is_array( $graph ) || ! is_array( $schema ) ) {
+			return $graph;
 		}
-		return $data;
+
+		self::$schema_merged = true;
+
+		return self::merge_schema_graph( $graph, $schema );
 	}
 
 	/**
@@ -655,6 +707,325 @@ class C7WP_SEO_Bridge {
 	private static function head_contains( $needle ) {
 		$payload = self::payload();
 		return is_array( $payload ) && '' !== $payload['head'] && false !== strpos( $payload['head'], $needle );
+	}
+
+	/**
+	 * Whether a supported SEO plugin can own the schema graph.
+	 *
+	 * @return bool
+	 */
+	private static function schema_plugin_active() {
+		return defined( 'WPSEO_VERSION' ) || defined( 'RANK_MATH_VERSION' ) || defined( 'AIOSEO_VERSION' ) || defined( 'SEOPRESS_VERSION' );
+	}
+
+	/**
+	 * Product or ItemList JSON-LD from the sanitized head.
+	 *
+	 * @return array<string, mixed>|null
+	 */
+	private static function catalog_schema() {
+		$payload = self::payload();
+		if ( ! is_array( $payload ) || '' === $payload['head'] ) {
+			return null;
+		}
+		if ( ! preg_match( '#<script type="application/ld\+json">(.*?)</script>#s', $payload['head'], $matches ) ) {
+			return null;
+		}
+
+		$data = json_decode( $matches[1], true );
+		if ( ! is_array( $data ) ) {
+			return null;
+		}
+
+		$type = self::schema_type( $data );
+		if ( ! in_array( $type, array( 'Product', 'ItemList' ), true ) ) {
+			return null;
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Remove JSON-LD scripts from a sanitized head fragment.
+	 *
+	 * @param string $html Head HTML.
+	 * @return string
+	 */
+	private static function strip_json_ld( $html ) {
+		$stripped = preg_replace( '#<script type="application/ld\+json">.*?</script>#s', '', $html );
+		return is_string( $stripped ) ? $stripped : $html;
+	}
+
+	/**
+	 * Merge sitewide SEO plugin pieces with the Commerce7 page entity.
+	 *
+	 * @param array<mixed>         $graph  Schema graph from the SEO plugin.
+	 * @param array<string, mixed> $schema Product or ItemList from the service.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function merge_schema_graph( $graph, $schema ) {
+		$pieces   = array();
+		$page_ids = array();
+
+		foreach ( $graph as $piece ) {
+			if ( ! is_array( $piece ) ) {
+				continue;
+			}
+			if ( isset( $piece['@graph'] ) && is_array( $piece['@graph'] ) ) {
+				foreach ( $piece['@graph'] as $inner ) {
+					if ( is_array( $inner ) ) {
+						$pieces[] = $inner;
+					}
+				}
+				continue;
+			}
+			$pieces[] = $piece;
+		}
+
+		$canonical = self::schema_canonical( $schema );
+		$name      = isset( $schema['name'] ) ? (string) $schema['name'] : '';
+		$desc      = isset( $schema['description'] ) ? (string) $schema['description'] : '';
+		$entity    = self::catalog_schema_piece( $schema, $canonical );
+		$kept      = array();
+		$has_page  = false;
+		$has_crumb = false;
+
+		foreach ( $pieces as $piece ) {
+			$type = self::schema_type( $piece );
+			if ( self::is_page_schema_type( $type ) ) {
+				if ( ! empty( $piece['@id'] ) && is_string( $piece['@id'] ) ) {
+					$page_ids[] = $piece['@id'];
+				}
+				if ( ! empty( $piece['url'] ) && is_string( $piece['url'] ) ) {
+					$page_ids[] = $piece['url'];
+				}
+				$kept[]   = self::rewrite_page_schema( $piece, $canonical, $name, $desc, $entity['@id'] );
+				$has_page = true;
+				continue;
+			}
+			if ( 'BreadcrumbList' === $type ) {
+				$kept[]    = self::rewrite_breadcrumb_schema( $piece, $canonical, $name );
+				$has_crumb = true;
+				continue;
+			}
+			if ( self::is_replaced_schema_type( $type ) ) {
+				continue;
+			}
+			$kept[] = $piece;
+		}
+
+		$page_ids = array_values( array_unique( array_filter( $page_ids ) ) );
+		if ( ! empty( $page_ids ) && '' !== $canonical ) {
+			$kept = self::replace_schema_ids( $kept, $page_ids, $canonical );
+		}
+
+		if ( ! $has_page && '' !== $canonical ) {
+			$kept[] = self::rewrite_page_schema(
+				array(
+					'@type' => 'ItemList' === self::schema_type( $schema ) ? 'CollectionPage' : 'WebPage',
+				),
+				$canonical,
+				$name,
+				$desc,
+				$entity['@id']
+			);
+		}
+		if ( ! $has_crumb && '' !== $canonical ) {
+			$kept[] = self::rewrite_breadcrumb_schema( array(), $canonical, $name );
+		}
+
+		$kept[] = $entity;
+
+		return array_values( $kept );
+	}
+
+	/**
+	 * Product or ItemList piece with a stable @id and no @context.
+	 *
+	 * @param array<string, mixed> $schema    Catalog schema.
+	 * @param string               $canonical Page URL.
+	 * @return array<string, mixed>
+	 */
+	private static function catalog_schema_piece( $schema, $canonical ) {
+		$piece = $schema;
+		unset( $piece['@context'] );
+		$suffix       = 'ItemList' === self::schema_type( $schema ) ? '#itemlist' : '#product';
+		$piece['@id'] = ( '' !== $canonical ? $canonical : '' ) . $suffix;
+		$piece['url'] = '' !== $canonical ? $canonical : ( isset( $piece['url'] ) ? $piece['url'] : '' );
+		if ( '' === $piece['url'] ) {
+			unset( $piece['url'] );
+		}
+		return $piece;
+	}
+
+	/**
+	 * Point a WebPage-like piece at the Commerce7 URL and entity.
+	 *
+	 * @param array<string, mixed> $piece     Existing page piece.
+	 * @param string               $canonical Page URL.
+	 * @param string               $name      Wine or collection name.
+	 * @param string               $desc      Page description.
+	 * @param string               $entity_id Product or ItemList @id.
+	 * @return array<string, mixed>
+	 */
+	private static function rewrite_page_schema( $piece, $canonical, $name, $desc, $entity_id ) {
+		if ( '' !== $canonical ) {
+			$piece['@id'] = $canonical;
+			$piece['url'] = $canonical;
+		}
+		if ( '' !== $name ) {
+			$piece['name'] = $name;
+		}
+		if ( '' !== $desc ) {
+			$piece['description'] = $desc;
+		}
+		if ( '' !== $entity_id ) {
+			$piece['mainEntity'] = array( '@id' => $entity_id );
+		}
+		if ( '' !== $canonical ) {
+			$piece['breadcrumb'] = array( '@id' => $canonical . '#breadcrumb' );
+		} else {
+			unset( $piece['breadcrumb'] );
+		}
+		return $piece;
+	}
+
+	/**
+	 * Home plus the current wine or collection.
+	 *
+	 * @param array<string, mixed> $piece     Existing breadcrumb piece.
+	 * @param string               $canonical Page URL.
+	 * @param string               $name      Wine or collection name.
+	 * @return array<string, mixed>
+	 */
+	private static function rewrite_breadcrumb_schema( $piece, $canonical, $name ) {
+		$home = untrailingslashit( home_url() );
+		$piece['@type'] = 'BreadcrumbList';
+		if ( '' !== $canonical ) {
+			$piece['@id'] = $canonical . '#breadcrumb';
+		}
+		$piece['itemListElement'] = array(
+			array(
+				'@type'    => 'ListItem',
+				'position' => 1,
+				'name'     => get_bloginfo( 'name' ),
+				'item'     => $home,
+			),
+			array(
+				'@type'    => 'ListItem',
+				'position' => 2,
+				'name'     => '' !== $name ? $name : $canonical,
+				'item'     => $canonical,
+			),
+		);
+		return $piece;
+	}
+
+	/**
+	 * Replace old WordPress page IDs with the Commerce7 canonical URL.
+	 *
+	 * @param array<int, array<string, mixed>> $pieces   Graph pieces.
+	 * @param string[]                         $page_ids Old page IDs and URLs.
+	 * @param string                           $canonical New page URL.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function replace_schema_ids( $pieces, $page_ids, $canonical ) {
+		foreach ( $pieces as $index => $piece ) {
+			$pieces[ $index ] = self::replace_schema_id_value( $piece, $page_ids, $canonical );
+		}
+		return $pieces;
+	}
+
+	/**
+	 * Recursively rewrite page IDs inside one schema value.
+	 *
+	 * @param mixed    $value     Schema value.
+	 * @param string[] $page_ids  Old page IDs and URLs.
+	 * @param string   $canonical New page URL.
+	 * @return mixed
+	 */
+	private static function replace_schema_id_value( $value, $page_ids, $canonical ) {
+		if ( is_string( $value ) ) {
+			foreach ( $page_ids as $page_id ) {
+				$base = untrailingslashit( $page_id );
+				if ( $value === $page_id || $value === $base || $value === $base . '/' ) {
+					return $canonical;
+				}
+				$hash = strpos( $value, '#' );
+				if ( false !== $hash ) {
+					$value_base = untrailingslashit( substr( $value, 0, $hash ) );
+					if ( $value_base === $base ) {
+						return $canonical . substr( $value, $hash );
+					}
+				}
+			}
+			return $value;
+		}
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		foreach ( $value as $key => $inner ) {
+			$value[ $key ] = self::replace_schema_id_value( $inner, $page_ids, $canonical );
+		}
+		return $value;
+	}
+
+	/**
+	 * Canonical URL for the current catalog schema.
+	 *
+	 * @param array<string, mixed> $schema Catalog schema.
+	 * @return string
+	 */
+	private static function schema_canonical( $schema ) {
+		if ( ! empty( $schema['url'] ) && is_string( $schema['url'] ) ) {
+			return untrailingslashit( $schema['url'] );
+		}
+		$payload = self::payload();
+		if ( is_array( $payload ) && preg_match( '#<link rel="canonical" href="([^"]+)">#', $payload['head'], $matches ) ) {
+			return untrailingslashit( html_entity_decode( $matches[1], ENT_QUOTES ) );
+		}
+		return '';
+	}
+
+	/**
+	 * Primary schema.org type for a piece.
+	 *
+	 * @param array<string, mixed> $piece Schema piece.
+	 * @return string
+	 */
+	private static function schema_type( $piece ) {
+		if ( empty( $piece['@type'] ) ) {
+			return '';
+		}
+		if ( is_array( $piece['@type'] ) ) {
+			foreach ( $piece['@type'] as $type ) {
+				if ( is_string( $type ) && '' !== $type ) {
+					return $type;
+				}
+			}
+			return '';
+		}
+		return is_string( $piece['@type'] ) ? $piece['@type'] : '';
+	}
+
+	/**
+	 * Whether this type describes the current page.
+	 *
+	 * @param string $type Schema type.
+	 * @return bool
+	 */
+	private static function is_page_schema_type( $type ) {
+		return in_array( $type, array( 'WebPage', 'CollectionPage', 'ItemPage', 'AboutPage', 'SearchResultsPage' ), true );
+	}
+
+	/**
+	 * Whether the SEO plugin piece should be replaced by Commerce7 data.
+	 *
+	 * @param string $type Schema type.
+	 * @return bool
+	 */
+	private static function is_replaced_schema_type( $type ) {
+		return in_array( $type, array( 'Article', 'Product', 'ItemList', 'Offer', 'Review', 'FAQPage', 'HowTo' ), true );
 	}
 
 	/**

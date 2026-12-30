@@ -1,5 +1,12 @@
 Commerce7 for WordPress changelog
 
+= 1.9.2 - December 30, 2026 =
+* Added: AI SEO Boost prints a crawler wine list next to Commerce7 collection widgets on any page, including shortcodes and blocks.
+* Improved: AI SEO Boost keeps Yoast SEO, Rank Math, SEOPress, and All in One SEO organization and site schema, and rewrites the page schema to the wine or collection.
+* Improved: The SEO site token field shows the last four characters of the saved token.
+* Added: An admin notice when AI SEO Boost refuses a storefront request, with the reason and a link to settings.
+* Fix: SEO cache keys include the site token, so a new token does not reuse the previous token's cached pages.
+
 = 1.9.1 - November 25, 2026 =
 * Fix: AI SEO Boost places the collection wine list after Elementor has built the page, so the list stays in the HTML visitors and crawlers receive.
 * Edit: Reservation form alignment tweaks

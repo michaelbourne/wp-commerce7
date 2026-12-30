@@ -2,8 +2,8 @@
 Contributors: michaelbourne
 Tags: commerce7, winery, wine, wine club, ecommerce
 Requires at least: 6.0
-Tested up to: 7.1
-Stable tag: 1.9.1
+Tested up to: 7.2
+Stable tag: 1.9.2
 Requires PHP: 8.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.en.html
@@ -45,7 +45,7 @@ Commerce7's storefront widgets come as blocks and page builder elements. Add you
 
 These are separate Commerce7 apps. You install them from the Commerce7 App Store and Commerce7 bills them. This plugin stays free and fully works without them.
 
-* **[AI SEO Boost for WordPress](https://ursa6.com/commerce7-apps/ai-seo-boost-for-wordpress/)** gives every wine and collection page its own search title and meta description, share cards that show the bottle photo, and Product and ItemList schema. Collection pages also get a plain list of wines and links that crawlers and AI assistants can read. Cart, checkout and profile pages can be kept out of search. From $10/month, billed through Commerce7.
+* **[AI SEO Boost for WordPress](https://ursa6.com/commerce7-apps/ai-seo-boost-for-wordpress/)** gives every wine and collection page its own search title and meta description, share cards that show the bottle photo, and Product and ItemList schema. Collection pages, and collection widgets on other pages, also get a plain list of wines and links that crawlers and AI assistants can read. When Yoast SEO, Rank Math, SEOPress, or All in One SEO is active, the plugin keeps that plugin's organization and site schema and rewrites the page schema to the wine or collection. Cart, checkout and profile pages can be kept out of search. From $10/month, billed through Commerce7.
 * **[Product Reviews for Commerce7](https://ursa6.com/commerce7-apps/product-reviews/)** collects reviews from logged-in Commerce7 customers and shows star ratings on product and collection pages. Choose auto, manual or hybrid moderation, and manage reviews in Commerce7 Admin. Product pages get review schema when ratings are available. Turn it on with one setting in this plugin.
 
 More URSA6 apps for Commerce7, such as Shopping Feed Pro, Loyalty Point Automations and Club Benefits Tab, are listed at [ursa6.com](https://ursa6.com/commerce7-apps/).
@@ -68,7 +68,7 @@ This plugin connects to the services below.
 
 **c7wp.com** (run by URSA6). Twice a day, WP-Cron downloads a short list of admin notices from c7wp.com/notices.json. The settings page also loads up to three info panels from c7wp.com, cached for a week. Admins see them; visitors never do. No settings or customer data are sent. You can hide the panels with the `c7wp_show_sidebar` filter. [Privacy](https://ursa6.com/privacy-policy/).
 
-**AI SEO Boost (seo.c7wp.com)**, only if you turn it on. For product and collection pages, your server sends the page path and your Tenant ID, and gets back titles and meta tags. Your site token signs the request but is never sent. No customer or order data is sent. [Terms](https://ursa6.com/terms-of-service/), [Privacy](https://ursa6.com/privacy-policy/).
+**AI SEO Boost (seo.c7wp.com)**, only if you turn it on. For product and collection pages, your server sends the page path and your Tenant ID, and gets back titles and meta tags. For a Commerce7 collection widget on any page, it also sends the widget type and collection slug, and gets back a plain wine list. Your site token signs the request but is never sent. No customer or order data is sent. [Terms](https://ursa6.com/terms-of-service/), [Privacy](https://ursa6.com/privacy-policy/).
 
 **Product Reviews for Commerce7** (a URSA6 app), only if you turn on the Product Reviews embed. Visitors' browsers load the reviews script on product and collection pages.
 
@@ -118,11 +118,11 @@ Install the Product Reviews app in Commerce7 and set it up there. In the plugin 
 
 = How do I turn on AI SEO Boost for WordPress? =
 
-Install AI SEO Boost for WordPress in the Commerce7 App Store and copy the site token it shows. In the plugin settings, paste the token into the SEO site token field and turn AI SEO Boost on. It does not add on-site search or server-rendered product pages.
+Install AI SEO Boost for WordPress in the Commerce7 App Store and copy the site token it shows. In the plugin settings, paste the token into the SEO site token field and turn AI SEO Boost on. The settings page shows the last four characters of the saved token so you can match it to the Commerce7 app. It does not add on-site search or server-rendered product pages.
 
 = Does it work with my SEO plugin? =
 
-Yes. Canonical tags on Commerce7 product and collection pages work with Yoast SEO, Rank Math, SEOPress, All in One SEO and WordPress core.
+Yes. Titles, descriptions, and canonical tags on Commerce7 product and collection pages work with Yoast SEO, Rank Math, SEOPress, All in One SEO and WordPress core. When one of those SEO plugins is active, AI SEO Boost keeps its organization and site schema and rewrites the page schema to the wine or collection.
 
 = Where do I get help? =
 
@@ -145,13 +145,16 @@ Your Commerce7 blocks and widgets stop working, but the pages and content stay. 
 
 == Changelog ==
 
-= 1.9.1 - November 25, 2026 =
-* Fix: AI SEO Boost places the collection wine list after Elementor has built the page, so the list stays in the HTML visitors and crawlers receive.
-* Edit: Reservation form alignment tweaks
+= 1.9.2 - December 30, 2026 =
+* Added: AI SEO Boost prints a crawler wine list next to Commerce7 collection widgets on any page, including shortcodes and blocks.
+* Improved: AI SEO Boost keeps Yoast SEO, Rank Math, SEOPress, and All in One SEO organization and site schema, and rewrites the page schema to the wine or collection.
+* Improved: The SEO site token field shows the last four characters of the saved token.
+* Added: An admin notice when AI SEO Boost refuses a storefront request, with the reason and a link to settings.
+* Fix: SEO cache keys include the site token, so a new token does not reuse the previous token's cached pages.
 
 The full history is in changelog.txt in the plugin folder.
 
 == Upgrade Notice ==
 
-= 1.9.1 =
-Fixes the AI SEO Boost collection wine list on Elementor built pages.
+= 1.9.2 =
+Adds AI SEO Boost crawler lists for collection widgets, and keeps your SEO plugin's organization and site schema on wine and collection pages.
