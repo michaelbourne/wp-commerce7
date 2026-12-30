@@ -143,7 +143,8 @@ class C7WP_SEO_Bridge {
 			return;
 		}
 		if ( defined( 'SEOPRESS_VERSION' ) ) {
-			add_filter( 'seopress_json_schema_generator_get_jsons', array( __CLASS__, 'filter_seo_schema_graph' ) );
+			// Append to the SEOPress graph only when SEOPress already printed one.
+			add_filter( 'seopress_schemas_graph', array( __CLASS__, 'filter_seopress_schema_graph' ) );
 		}
 	}
 
@@ -690,6 +691,26 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
+	 * Append Commerce7 schema to the SEOPress @graph when that graph exists.
+	 *
+	 * SEOPress decides whether sitewide schema is printed. An empty node list
+	 * is left alone so the standalone Product or ItemList can print instead.
+	 *
+	 * @param mixed $nodes Schema nodes collected by SEOPress.
+	 * @return mixed
+	 */
+	public static function filter_seopress_schema_graph( $nodes ) {
+		$schema = self::catalog_schema();
+		if ( ! is_array( $schema ) || ! is_array( $nodes ) || empty( $nodes ) ) {
+			return $nodes;
+		}
+
+		self::$schema_merged = true;
+
+		return self::merge_schema_graph( $nodes, $schema );
+	}
+
+	/**
 	 * Current sanitized payload.
 	 *
 	 * @return array<string, mixed>|null
@@ -785,6 +806,8 @@ class C7WP_SEO_Bridge {
 		$canonical = self::schema_canonical( $schema );
 		$name      = isset( $schema['name'] ) ? (string) $schema['name'] : '';
 		$desc      = isset( $schema['description'] ) ? (string) $schema['description'] : '';
+		$published = self::schema_date( isset( $schema['datePublished'] ) ? $schema['datePublished'] : '' );
+		$modified  = self::schema_date( isset( $schema['dateModified'] ) ? $schema['dateModified'] : '' );
 		$entity    = self::catalog_schema_piece( $schema, $canonical );
 		$kept      = array();
 		$has_page  = false;
@@ -799,7 +822,7 @@ class C7WP_SEO_Bridge {
 				if ( ! empty( $piece['url'] ) && is_string( $piece['url'] ) ) {
 					$page_ids[] = $piece['url'];
 				}
-				$kept[]   = self::rewrite_page_schema( $piece, $canonical, $name, $desc, $entity['@id'] );
+				$kept[]   = self::rewrite_page_schema( $piece, $canonical, $name, $desc, $entity['@id'], $published, $modified );
 				$has_page = true;
 				continue;
 			}
@@ -827,7 +850,9 @@ class C7WP_SEO_Bridge {
 				$canonical,
 				$name,
 				$desc,
-				$entity['@id']
+				$entity['@id'],
+				$published,
+				$modified
 			);
 		}
 		if ( ! $has_crumb && '' !== $canonical ) {
@@ -848,7 +873,7 @@ class C7WP_SEO_Bridge {
 	 */
 	private static function catalog_schema_piece( $schema, $canonical ) {
 		$piece = $schema;
-		unset( $piece['@context'] );
+		unset( $piece['@context'], $piece['datePublished'], $piece['dateModified'] );
 		$suffix       = 'ItemList' === self::schema_type( $schema ) ? '#itemlist' : '#product';
 		$piece['@id'] = ( '' !== $canonical ? $canonical : '' ) . $suffix;
 		$piece['url'] = '' !== $canonical ? $canonical : ( isset( $piece['url'] ) ? $piece['url'] : '' );
@@ -866,9 +891,11 @@ class C7WP_SEO_Bridge {
 	 * @param string               $name      Wine or collection name.
 	 * @param string               $desc      Page description.
 	 * @param string               $entity_id Product or ItemList @id.
+	 * @param string               $published Commerce7 created date, or empty.
+	 * @param string               $modified  Commerce7 updated date, or empty.
 	 * @return array<string, mixed>
 	 */
-	private static function rewrite_page_schema( $piece, $canonical, $name, $desc, $entity_id ) {
+	private static function rewrite_page_schema( $piece, $canonical, $name, $desc, $entity_id, $published, $modified ) {
 		if ( '' !== $canonical ) {
 			$piece['@id'] = $canonical;
 			$piece['url'] = $canonical;
@@ -878,6 +905,12 @@ class C7WP_SEO_Bridge {
 		}
 		if ( '' !== $desc ) {
 			$piece['description'] = $desc;
+		}
+		if ( '' !== $published ) {
+			$piece['datePublished'] = $published;
+		}
+		if ( '' !== $modified ) {
+			$piece['dateModified'] = $modified;
 		}
 		if ( '' !== $entity_id ) {
 			$piece['mainEntity'] = array( '@id' => $entity_id );
@@ -947,17 +980,23 @@ class C7WP_SEO_Bridge {
 	private static function replace_schema_id_value( $value, $page_ids, $canonical ) {
 		if ( is_string( $value ) ) {
 			foreach ( $page_ids as $page_id ) {
-				$base = untrailingslashit( $page_id );
+				$base = self::schema_id_base( $page_id );
 				if ( $value === $page_id || $value === $base || $value === $base . '/' ) {
 					return $canonical;
 				}
 				$hash = strpos( $value, '#' );
-				if ( false !== $hash ) {
-					$value_base = untrailingslashit( substr( $value, 0, $hash ) );
-					if ( $value_base === $base ) {
-						return $canonical . substr( $value, $hash );
-					}
+				if ( false === $hash ) {
+					continue;
 				}
+				$value_base = untrailingslashit( substr( $value, 0, $hash ) );
+				$fragment   = strtolower( substr( $value, $hash + 1 ) );
+				if ( $value_base !== $base || ! self::is_page_schema_fragment( $fragment ) ) {
+					continue;
+				}
+				if ( in_array( $fragment, array( 'breadcrumb', 'breadcrumblist' ), true ) ) {
+					return $canonical . '#breadcrumb';
+				}
+				return $canonical;
 			}
 			return $value;
 		}
@@ -966,6 +1005,47 @@ class C7WP_SEO_Bridge {
 		}
 		foreach ( $value as $key => $inner ) {
 			$value[ $key ] = self::replace_schema_id_value( $inner, $page_ids, $canonical );
+		}
+		return $value;
+	}
+
+	/**
+	 * URL portion of a schema @id, without a trailing slash or fragment.
+	 *
+	 * @param string $id Schema @id or URL.
+	 * @return string
+	 */
+	private static function schema_id_base( $id ) {
+		$hash = strpos( $id, '#' );
+		$base = false === $hash ? $id : substr( $id, 0, $hash );
+		return untrailingslashit( $base );
+	}
+
+	/**
+	 * Whether a schema fragment identifies the current page or its breadcrumb.
+	 *
+	 * Sitewide fragments such as organizationLogo stay on the SEO plugin ID.
+	 *
+	 * @param string $fragment Fragment without the leading hash.
+	 * @return bool
+	 */
+	private static function is_page_schema_fragment( $fragment ) {
+		return in_array( $fragment, array( 'webpage', 'collectionpage', 'itempage', 'breadcrumb', 'breadcrumblist' ), true );
+	}
+
+	/**
+	 * Commerce7 ISO datetime for schema.org datePublished or dateModified.
+	 *
+	 * @param mixed $value Date value from the catalog schema.
+	 * @return string
+	 */
+	private static function schema_date( $value ) {
+		if ( ! is_string( $value ) ) {
+			return '';
+		}
+		$value = trim( $value );
+		if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/', $value ) ) {
+			return '';
 		}
 		return $value;
 	}

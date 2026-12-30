@@ -3,6 +3,9 @@ Commerce7 for WordPress changelog
 = 1.9.2 - December 30, 2026 =
 * Added: AI SEO Boost prints a crawler wine list next to Commerce7 collection widgets on any page, including shortcodes and blocks.
 * Improved: AI SEO Boost keeps Yoast SEO, Rank Math, SEOPress, and All in One SEO organization and site schema, and rewrites the page schema to the wine or collection.
+* Fix: SEOPress wine and collection pages append Commerce7 schema only when SEOPress already printed a graph. Sitewide SEOPress schema stays under SEOPress control.
+* Fix: All in One SEO organization logo IDs stay on the site URL when a wine or collection page schema is rewritten.
+* Improved: Wine and collection page schema uses the Commerce7 created and updated dates.
 * Improved: The SEO site token field shows the last four characters of the saved token.
 * Added: An admin notice when AI SEO Boost refuses a storefront request, with the reason and a link to settings.
 * Fix: SEO cache keys include the site token, so a new token does not reuse the previous token's cached pages.
