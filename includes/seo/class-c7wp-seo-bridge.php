@@ -149,24 +149,21 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
-	 * Worker endpoint. Override with the c7wp_seo_worker_url filter.
+	 * Worker endpoint.
 	 *
 	 * @return string
 	 */
 	public static function worker_url() {
-		$url = apply_filters( 'c7wp_seo_worker_url', 'https://seo.c7wp.com/v1/meta' );
-		return is_string( $url ) ? $url : '';
+		return 'https://seo.c7wp.com/v1/meta';
 	}
 
 	/**
-	 * Widget endpoint. Follows a custom worker URL unless c7wp_seo_widget_url overrides it.
+	 * Widget endpoint.
 	 *
 	 * @return string
 	 */
 	public static function widget_url() {
-		$default = (string) preg_replace( '#/v1/meta$#', '/v1/widget', self::worker_url() );
-		$url     = apply_filters( 'c7wp_seo_widget_url', $default );
-		return is_string( $url ) ? $url : '';
+		return 'https://seo.c7wp.com/v1/widget';
 	}
 
 	/**
