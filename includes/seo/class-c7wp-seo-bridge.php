@@ -21,10 +21,16 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class C7WP_SEO_Bridge {
 
-	const FRESH_TTL = 1800;
-	const STALE_TTL = 43200;
-	const TIMEOUT   = 3;
-	const MAX_BODY  = 32768;
+	const FRESH_TTL      = 1800;
+	const STALE_TTL      = 43200;
+	const TIMEOUT        = 3;
+	const WIDGET_TIMEOUT = 2;
+	const MAX_BODY       = 32768;
+
+	/**
+	 * Transient holding the widget types the service builds lists for.
+	 */
+	const WIDGET_TYPES_KEY = 'c7wp_seo_widget_types';
 
 	/**
 	 * Bump when the cached JSON shape changes. Old transients are ignored.
@@ -58,6 +64,27 @@ class C7WP_SEO_Bridge {
 	private static $list_printed = false;
 
 	/**
+	 * Whether a widget list has been printed.
+	 *
+	 * @var bool
+	 */
+	private static $widget_list_printed = false;
+
+	/**
+	 * Whether the style that hides crawler lists has been printed.
+	 *
+	 * @var bool
+	 */
+	private static $style_printed = false;
+
+	/**
+	 * Stale widget cache keys to refresh after the response, keyed by transient key.
+	 *
+	 * @var array<string, array{type: string, data: string}>
+	 */
+	private static $widget_refresh = array();
+
+	/**
 	 * Register hooks.
 	 */
 	public static function register() {
@@ -65,6 +92,8 @@ class C7WP_SEO_Bridge {
 		add_action( 'template_redirect', array( __CLASS__, 'prepare' ), 0 );
 		add_action( 'wp_head', array( __CLASS__, 'print_head' ), 1 );
 		add_filter( 'the_content', array( __CLASS__, 'insert_list' ), 12 );
+		add_filter( 'do_shortcode_tag', array( __CLASS__, 'filter_shortcode_widget' ), 10, 3 );
+		add_filter( 'render_block', array( __CLASS__, 'filter_block_widget' ), 10, 2 );
 		add_action( 'wp_footer', array( __CLASS__, 'enqueue_list_script' ), 1 );
 		add_action( 'shutdown', array( __CLASS__, 'refresh_stale' ) );
 
@@ -94,6 +123,17 @@ class C7WP_SEO_Bridge {
 	 */
 	public static function worker_url() {
 		$url = apply_filters( 'c7wp_seo_worker_url', 'https://seo.c7wp.com/v1/meta' );
+		return is_string( $url ) ? $url : '';
+	}
+
+	/**
+	 * Widget endpoint. Follows a custom worker URL unless c7wp_seo_widget_url overrides it.
+	 *
+	 * @return string
+	 */
+	public static function widget_url() {
+		$default = (string) preg_replace( '#/v1/meta$#', '/v1/widget', self::worker_url() );
+		$url     = apply_filters( 'c7wp_seo_widget_url', $default );
 		return is_string( $url ) ? $url : '';
 	}
 
@@ -201,12 +241,217 @@ class C7WP_SEO_Bridge {
 	/**
 	 * Visually hide the crawler list without removing it from the HTML.
 	 *
+	 * The style prints once per page and follows the list, so the list stays
+	 * directly after the Commerce7 mount it describes.
+	 *
 	 * @param string $list Sanitized list markup.
 	 * @return string
 	 */
 	private static function list_markup( $list ) {
-		$style = '<style>.c7wp-seo-wines{border:0;clip:rect(1px,1px,1px,1px);clip-path:inset(50%);height:1px;margin:-1px;overflow:hidden;padding:0;position:absolute;width:1px;white-space:nowrap}</style>';
-		return $style . $list;
+		if ( self::$style_printed ) {
+			return $list;
+		}
+		self::$style_printed = true;
+		$style               = '<style>.c7wp-seo-wines{border:0;clip:rect(1px,1px,1px,1px);clip-path:inset(50%);height:1px;margin:-1px;overflow:hidden;padding:0;position:absolute;width:1px;white-space:nowrap}</style>';
+		return $list . $style;
+	}
+
+	/**
+	 * Add a crawler list to a [c7wp] widget. Every page builder renders through this shortcode.
+	 *
+	 * @param string|false $output Shortcode output.
+	 * @param string       $tag Shortcode tag.
+	 * @param array|string $attr Raw shortcode attributes.
+	 * @return string|false
+	 */
+	public static function filter_shortcode_widget( $output, $tag, $attr ) {
+		if ( 'c7wp' !== $tag || ! is_string( $output ) || ! is_array( $attr ) ) {
+			return $output;
+		}
+		$type = isset( $attr['type'] ) ? (string) $attr['type'] : '';
+		$data = isset( $attr['data'] ) ? (string) $attr['data'] : '';
+		return self::add_widget_list( $output, $type, $data );
+	}
+
+	/**
+	 * Add a crawler list to a Commerce7 block. Blocks save static HTML, so the
+	 * widget's value is read from the mount's first data attribute.
+	 *
+	 * @param string $content Rendered block HTML.
+	 * @param array  $block Parsed block.
+	 * @return string
+	 */
+	public static function filter_block_widget( $content, $block ) {
+		$name = isset( $block['blockName'] ) ? (string) $block['blockName'] : '';
+		if ( 0 !== strpos( $name, 'c7wp/' ) || ! is_string( $content ) ) {
+			return $content;
+		}
+		if ( ! preg_match( '/\sdata-[a-z-]+=(["\'])([^"\']*)\1/i', $content, $matches ) ) {
+			return $content;
+		}
+		return self::add_widget_list( $content, substr( $name, 5 ), html_entity_decode( $matches[2], ENT_QUOTES ) );
+	}
+
+	/**
+	 * Place the service's list for one widget directly after the widget's mount.
+	 *
+	 * @param string $html Widget HTML.
+	 * @param string $type Widget type, such as collection.
+	 * @param string $data Widget value, such as a collection slug.
+	 * @return string
+	 */
+	private static function add_widget_list( $html, $type, $data ) {
+		$data = trim( $data );
+		if ( ! preg_match( '/^[a-z0-9_-]{1,32}$/', $type ) || ! preg_match( '/^[A-Za-z0-9._-]{1,120}$/', $data ) ) {
+			return $html;
+		}
+		if ( false !== strpos( $html, 'c7wp-seo-wines' ) || ! self::can_request() ) {
+			return $html;
+		}
+		$types = get_transient( self::WIDGET_TYPES_KEY );
+		if ( is_array( $types ) && ! in_array( $type, $types, true ) ) {
+			return $html;
+		}
+
+		$list = self::widget_list( $type, $data );
+		if ( '' === $list ) {
+			return $html;
+		}
+		self::$widget_list_printed = true;
+		$markup                    = self::list_markup( $list );
+
+		// Inside the widget wrapper, right after the mount Commerce7 draws into.
+		$trimmed = rtrim( $html );
+		if ( '</div>' === substr( $trimmed, -6 ) ) {
+			return substr( $trimmed, 0, -6 ) . $markup . '</div>';
+		}
+		return $html . $markup;
+	}
+
+	/**
+	 * Cached or live list for one widget. Stale entries are refreshed after the response.
+	 *
+	 * @param string $type Widget type.
+	 * @param string $data Widget value.
+	 * @return string Sanitized list, or an empty string.
+	 */
+	private static function widget_list( $type, $data ) {
+		$key    = self::widget_cache_key( $type, $data );
+		$cached = get_transient( $key );
+		if ( is_array( $cached ) && isset( $cached['stored_at'] ) ) {
+			$age = time() - (int) $cached['stored_at'];
+			if ( $age >= self::FRESH_TTL && $age < self::STALE_TTL ) {
+				self::$widget_refresh[ $key ] = array(
+					'type' => $type,
+					'data' => $data,
+				);
+			}
+			return isset( $cached['html'] ) ? (string) $cached['html'] : '';
+		}
+
+		$live = self::fetch_widget( $type, $data );
+		if ( is_array( $live ) ) {
+			set_transient( $key, $live, self::STALE_TTL );
+			return $live['html'];
+		}
+
+		set_transient(
+			$key,
+			array(
+				'stored_at' => time(),
+				'html'      => '',
+			),
+			2 * MINUTE_IN_SECONDS
+		);
+		return '';
+	}
+
+	/**
+	 * Transient key for one widget. Shared by every page that shows the same widget.
+	 *
+	 * @param string $type Widget type.
+	 * @param string $data Widget value.
+	 * @return string
+	 */
+	private static function widget_cache_key( $type, $data ) {
+		$options = c7wp_get_settings();
+		$tenant  = isset( $options['c7wp_tenant'] ) ? (string) $options['c7wp_tenant'] : '';
+		$token   = isset( $options['c7wp_seo_site_token'] ) ? (string) $options['c7wp_seo_site_token'] : '';
+		return 'c7wp_seow_' . self::CACHE_VERSION . '_' . md5( $tenant . '|' . $type . '|' . $data . '|' . untrailingslashit( home_url() ) . '|' . hash( 'sha256', $token ) );
+	}
+
+	/**
+	 * Signed GET for one widget's list.
+	 *
+	 * @param string $type Widget type.
+	 * @param string $data Widget value.
+	 * @return array{stored_at: int, html: string}|null
+	 */
+	private static function fetch_widget( $type, $data ) {
+		$options = c7wp_get_settings();
+		$tenant  = isset( $options['c7wp_tenant'] ) ? (string) $options['c7wp_tenant'] : '';
+		$token   = isset( $options['c7wp_seo_site_token'] ) ? (string) $options['c7wp_seo_site_token'] : '';
+		$site    = untrailingslashit( home_url() );
+		$url     = self::widget_url();
+		if ( '' === $tenant || '' === $token || '' === $url ) {
+			return null;
+		}
+
+		$timestamp = time();
+		$signature = hash_hmac( 'sha256', implode( '|', array( 'widget', $tenant, $type, $data, $timestamp, $site ) ), $token );
+
+		$response = wp_remote_get(
+			add_query_arg(
+				array(
+					'tenant' => rawurlencode( $tenant ),
+					'type'   => rawurlencode( $type ),
+					'data'   => rawurlencode( $data ),
+					'ts'     => $timestamp,
+					'site'   => rawurlencode( $site ),
+					'sig'    => $signature,
+				),
+				$url
+			),
+			array(
+				'timeout' => self::WIDGET_TIMEOUT,
+				'headers' => array(
+					'Accept' => 'application/json',
+				),
+			)
+		);
+
+		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			self::remember_failure( $response );
+			return null;
+		}
+
+		$body = wp_remote_retrieve_body( $response );
+		if ( ! is_string( $body ) || strlen( $body ) > self::MAX_BODY ) {
+			return null;
+		}
+
+		$json = json_decode( $body, true );
+		if ( ! is_array( $json ) ) {
+			self::remember_failure( $response );
+			return null;
+		}
+
+		self::forget_failure();
+
+		if ( isset( $json['types'] ) && is_array( $json['types'] ) ) {
+			$types = array();
+			foreach ( $json['types'] as $value ) {
+				if ( is_string( $value ) && preg_match( '/^[a-z0-9_-]{1,32}$/', $value ) ) {
+					$types[] = $value;
+				}
+			}
+			set_transient( self::WIDGET_TYPES_KEY, $types, self::STALE_TTL );
+		}
+
+		return array(
+			'stored_at' => time(),
+			'html'      => self::sanitize_list( isset( $json['html'] ) ? (string) $json['html'] : '' ),
+		);
 	}
 
 	/**
@@ -216,7 +461,7 @@ class C7WP_SEO_Bridge {
 	 * known once the_content has run.
 	 */
 	public static function enqueue_list_script() {
-		if ( ! self::$list_printed ) {
+		if ( ! self::$list_printed && ! self::$widget_list_printed ) {
 			return;
 		}
 
@@ -230,9 +475,39 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
-	 * Refresh a stale cache entry after the page has been sent.
+	 * Refresh stale cache entries after the page has been sent.
 	 */
 	public static function refresh_stale() {
+		self::refresh_stale_widgets();
+		self::refresh_stale_page();
+	}
+
+	/**
+	 * Refresh stale widget lists seen on this page.
+	 */
+	private static function refresh_stale_widgets() {
+		if ( empty( self::$widget_refresh ) || ! self::can_request() ) {
+			return;
+		}
+
+		foreach ( self::$widget_refresh as $key => $widget ) {
+			$lock = 'c7wp_seo_lock_' . $key;
+			if ( get_transient( $lock ) ) {
+				continue;
+			}
+			set_transient( $lock, 1, MINUTE_IN_SECONDS );
+
+			$live = self::fetch_widget( $widget['type'], $widget['data'] );
+			if ( is_array( $live ) ) {
+				set_transient( $key, $live, self::STALE_TTL );
+			}
+		}
+	}
+
+	/**
+	 * Refresh this route's stale page payload.
+	 */
+	private static function refresh_stale_page() {
 		if ( '' === self::$refresh_key || ! self::should_request() ) {
 			return;
 		}
@@ -383,11 +658,20 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
-	 * Whether this request should call the SEO service.
+	 * Whether this Commerce7 route should call the SEO service.
 	 *
 	 * @return bool
 	 */
 	private static function should_request() {
+		return self::can_request() && c7wp_is_frontend_route_request( self::requested_url() );
+	}
+
+	/**
+	 * Whether this front-end request may call the SEO service at all.
+	 *
+	 * @return bool
+	 */
+	private static function can_request() {
 		if ( is_admin() || is_feed() || is_preview() || wp_doing_ajax() || wp_doing_cron() ) {
 			return false;
 		}
@@ -406,7 +690,7 @@ class C7WP_SEO_Bridge {
 			return false;
 		}
 
-		return c7wp_is_frontend_route_request( self::requested_url() );
+		return true;
 	}
 
 	/**
@@ -814,7 +1098,7 @@ class C7WP_SEO_Bridge {
 	}
 
 	/**
-	 * Keep the crawler block: one heading, paragraphs, and a same-site wine list.
+	 * Keep the crawler block: a heading, paragraphs, and a same-site wine list.
 	 *
 	 * @param string $html Raw list fragment.
 	 * @return string
@@ -831,6 +1115,7 @@ class C7WP_SEO_Bridge {
 					'class' => true,
 				),
 				'h1'  => array(),
+				'h2'  => array(),
 				'p'   => array(),
 				'ul'  => array(
 					'class' => true,

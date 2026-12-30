@@ -11,13 +11,13 @@
  * @wordpress-plugin
  * Plugin Name: Commerce7 for WordPress
  * Description: Integrate Commerce7 functionality into your WordPress site easily
- * Version: 1.9.1
+ * Version: 1.9.2
  * Author: URSA6 & 5forests
  * Author URI: https://5forests.com
  * Plugin URI: https://c7wp.com
  * Requires at least: 6.0
- * Tested up to: 7.1.4
- * Stable tag: 1.9.1
+ * Tested up to: 7.2
+ * Stable tag: 1.9.2
  * Requires PHP: 8.0
  * License: GPL3
  * License URI: https://www.gnu.org/licenses/gpl-3.0.en.html
@@ -27,7 +27,7 @@
  * Created Date: Friday September 27th 2019
  * Author: Michael Bourne
  * -----
- * Last Modified: Wednesday, November 25th 2026
+ * Last Modified: Monday, December 28th 2026, 7:14:28 pm
  * Modified By: Michael Bourne
  * -----
  * Copyright (c) 2019-2026 URSA6
